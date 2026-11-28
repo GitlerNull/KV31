@@ -105,16 +105,34 @@ int main(int argc, char** argv) {
     for (int z = 0; z < MAP_H; ++z) for (int x = 0; x < MAP_W; ++x) if (!Level2IsSolid(x, z)) { const float cx = (x + 0.5f) * CELL, cz = (z + 0.5f) * CELL; if (cx > 88 && cx < 90 && cz < 38) continue; ++open; if (fl.Reached(cx, cz)) ++reached; }
     std::printf("  open cells reachable (excluding stairwell): %d / %d (rest are cells occupied by equipment/crates)\n", reached, open);
 
-    std::printf("\n[real exit]\n");
+    std::printf("\n[real exit: open the door, walk through it, level completes exactly once]\n");
+    FreshLevel();
     Player farEx = MakePlayer(EXIT.cx, EXIT.z + 5.0f, PI_F);
     CHECK(!Level2Interact(farEx), "exit used from far away");
     Player backEx = MakePlayer(EXIT.cx, EXIT.z + 1.2f, 0.0f);
     CHECK(!Level2Interact(backEx), "exit used while facing away");
     Player exitP = MakePlayer(EXIT.cx, EXIT.z + 1.2f, PI_F);
     CHECK(!Run(exitP, 8.0f), "level ended by itself near the exit (no button pressed)");
+    {   Flood closed; closed.Run(START_X, START_Z, 0.3f);
+        CHECK(!closed.Reached(EXIT.cx, EXIT.z - 1.2f), "alcove behind the CLOSED exit door is reachable (walk through the closed door)"); }
     CHECK(Level2Interact(exitP), "THROW next to the real exit did nothing");
-    int fires = 0; for (float t = 0; t < 3.0f; t += 1.0f / 60.0f) if (Level2Update(exitP, 1.0f / 60.0f)) ++fires;
+    CHECK(!Run(exitP, 2.5f), "level ended right after pressing THROW without walking through the door");
+    {   Flood opened; opened.Run(START_X, START_Z, 0.3f);
+        CHECK(opened.Reached(EXIT.cx, EXIT.z - 1.2f), "alcove behind the OPEN exit door is unreachable (exit blocked by geometry)"); }
+    int fires = 0; float lastZ = 0;
+    {   // идём сквозь дверь по осевой линии теми же правилами движения, что и в игре, вызывая Level2Update каждый кадр
+        Player w = exitP; float floorY = w.pos.y;
+        for (int i = 0; i < 400 && fires < 3; ++i) {
+            float nz = w.pos.z - 0.04f, nf;
+            if (Level2CanMoveTo(w.pos.x, nz, 0.3f, floorY, &nf)) { w.pos.z = nz; floorY = nf; }
+            else { CHECK(false, "walk through the open exit is blocked at z=%.2f", nz); break; }
+            if (Level2Update(w, 1.0f / 60.0f)) { ++fires; lastZ = w.pos.z; break; }
+            if (w.pos.z < EXIT.z - 1.8f) break;
+        }
+        for (int i = 0; i < 120; ++i) if (Level2Update(w, 1.0f / 60.0f)) ++fires;
+    }
     CHECK(fires == 1, "level completion fired %d times (expected exactly 1)", fires);
+    CHECK(lastZ < EXIT.z - DOOR_WALL_Z_OFFSET - EXIT_WALK_DEPTH + 0.05f && lastZ > EXIT.z - 2.0f, "completion fired at z=%.2f, not inside the alcove behind the door", lastZ);
     CHECK(!Level2Interact(exitP), "exit door reacts again after completion");
 
     std::printf("\n[trap door: interaction]\n");

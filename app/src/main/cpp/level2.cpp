@@ -262,6 +262,10 @@ void EmitWallSegment(int cx, int cz, Side s) {
         yLow = std::min(yLow, FloorH(ax + (bx - ax) * t + n.x * 0.1f, az + (bz - az) * t + n.z * 0.1f));
     }
     const float ceilY = gCeil[cz][cx];
+    if (cx == 66 && cz == 46 && s == Side::N) {      // торцевая стена ниши за выходом светится тёплым светом (Level 0 / «снаружи»)
+        VPanel(gScene, TEX_NONE, ax, az, bx, bz, yLow, ceilY, n, RgbOf(232, 208, 112), 1.0f, 1.0f);
+        return;
+    }
     const int ai = ArrowIndexFor(cx, cz, s);
     int markSlot = -1;
     for (const MarkDef& m : kSmileys) if (m.cx == cx && m.cz == cz && m.side == s) markSlot = ATLAS_SMILEY;
@@ -568,7 +572,7 @@ void BuildTrapDoorNiche() {
 
 // Стена с дверью, утопленной в нишу: проём, стойки, перемычка, ниша глубиной 1.1 м за створкой.
 // glow=true: в глубине ниши тёплый жёлтый свет (настоящий выход); иначе тёмная ниша (ложная дверь).
-void BuildDoorRecess(int d, float ceilY, bool glow, Rgb frameTint) {
+void BuildDoorRecess(int d, float ceilY, bool glow, Rgb frameTint, bool alcove = false) {
     const float baseY = DoorBaseY(d), topY = baseY + DOOR_H + 0.05f, hx = DoorHingeX(d);
     const float wz = kDoors[d].z - DOOR_WALL_Z_OFFSET;
     const float cellX0 = floorf(kDoors[d].cx / CELL) * CELL, cellX1 = cellX0 + CELL;
@@ -581,17 +585,23 @@ void BuildDoorRecess(int d, float ceilY, bool glow, Rgb frameTint) {
     }
     VPanel(gScene, TEX_CONCRETE_A, ox0, wz, ox1, wz, topY, ceilY, nS, CONCRETE, 1.0f);
     const float bz = wz - DOOR_RECESS_DEPTH;
+    if (!alcove) {
     VPanel(gScene, TEX_CONCRETE_A, ox0, bz, ox0, wz, baseY, topY, V3{1, 0, 0}, CONCRETE, 0.85f);
     VPanel(gScene, TEX_CONCRETE_A, ox1, bz, ox1, wz, baseY, topY, V3{-1, 0, 0}, CONCRETE, 0.85f);
     gScene.Plane(TEX_CONCRETE_A, V3{ox0, topY, bz}, V3{ox0, topY, wz}, V3{ox1, topY, wz}, V3{ox1, topY, bz}, CEIL_TINT, 0.7f, 0, 0, 1, 1);
     gScene.Plane(TEX_CONCRETE_A, V3{ox0, baseY, bz}, V3{ox0, baseY, wz}, V3{ox1, baseY, wz}, V3{ox1, baseY, bz}, FLOOR_TINT, 0.9f, 0, 0, 1, 1);
     if (glow) VPanel(gScene, TEX_NONE, ox0, bz, ox1, bz, baseY, topY, nS, RgbOf(232, 208, 112), 1.0f, 1.0f);   // отсвет Level 0 за дверью
     else      VPanel(gScene, TEX_NONE, ox0, bz, ox1, bz, baseY, topY, nS, RgbOf(8, 8, 10), 1.0f);
+    }   // !alcove (для настоящего выхода за дверью - проходимая ниша, её стены строятся как обычные)
     gScene.Box(TEX_METAL, ox0 - 0.10f, baseY, wz, ox0, topY + 0.10f, wz + 0.10f, frameTint);
     gScene.Box(TEX_METAL, ox1, baseY, wz, ox1 + 0.10f, topY + 0.10f, wz + 0.10f, frameTint);
     gScene.Box(TEX_METAL, ox0 - 0.10f, topY, wz, ox1 + 0.10f, topY + 0.10f, wz + 0.10f, frameTint);
     gScene.Box(TEX_METAL, ox0, baseY, wz + 0.04f, ox1, baseY + 0.03f, wz + 0.16f, METAL_DARK);
-    AddBoxCollider(ox0 - 0.02f, bz, ox1 + 0.02f, wz + 0.005f, baseY, topY);        // проём закрыт, пока идёт открытие (сквозь него не пройти)
+    if (!alcove) AddBoxCollider(ox0 - 0.02f, bz, ox1 + 0.02f, wz + 0.005f, baseY, topY);   // проём закрыт (сквозь него не пройти)
+    else {   // стена между помещением и нишей: клетки по обе стороны открыты, поэтому преграду задаём явно (видимая стена = коллизия)
+        AddBoxCollider(cellX0, wz - 0.05f, ox0, wz + 0.05f, baseY, ceilY);
+        AddBoxCollider(ox1, wz - 0.05f, cellX1, wz + 0.05f, baseY, ceilY);
+    }
 }
 
 // Лестничная клетка за аварийной дверью: облицовка (просвет 1.1 м), поручень, площадки, свет, голубая лампа.
@@ -715,7 +725,7 @@ void BuildAllStatic() {
     BuildTrunkAndLobby(); BuildCorridors(); BuildPumpRoom(); BuildSwitchgear(); BuildSouthHall(); BuildGeneratorHall();
     BuildTransformerBay(); BuildTrapDoorNiche(); BuildStairwell(); BuildGalleryAndWing(); BuildCrates();
     BuildDoorRecess(DOOR_LURE, gCeil[12][44], false, RgbOf(60, 68, 74));
-    BuildDoorRecess(DOOR_EXIT, gCeil[47][66], true, RgbOf(40, 98, 58));
+    BuildDoorRecess(DOOR_EXIT, gCeil[47][66], true, RgbOf(40, 98, 58), true);
 }
 
 // ------------------------------------------------------------------ двери: динамическая геометрия
@@ -1043,7 +1053,7 @@ bool Level2Interact(Player& p) {
     if (!gExitOpening && UsingDoor(p, DOOR_EXIT, EXIT_USE_RADIUS, true)) {
         gExitOpening = true; gExitTimer = EXIT_OPEN_TIME;
         OpenDoor(DOOR_EXIT, EXIT_OPEN_TIME);
-        Say(T("EXIT FOUND.", "ВЫХОД НАЙДЕН."), 3.0f);
+        Say(T("THE EXIT IS OPEN. WALK THROUGH.", "ВЫХОД ОТКРЫТ. ПРОЙДИТЕ ЧЕРЕЗ ДВЕРЬ."), 3.5f);
         Haptic(220);
         return true;
     }
@@ -1103,9 +1113,11 @@ bool Level2Update(Player& p, float dt) {
         }
         if (gTrapTimer >= TRAP_JAM_TIME) gTrap = TRAP_DONE;           // дверь снова можно открыть, ловушка не повторяется
     }
-    if (gExitOpening) {
-        gExitTimer -= dt;
-        if (gExitTimer <= 0.0f) { gTransitionSent = true; return true; }   // переход только после ручного нажатия у выхода
+    if (gExitOpening && gAngle[DOOR_EXIT] > DOOR_OPEN_ANGLE * 0.6f) {
+        // Уровень завершён, когда игрок, открыв дверь вручную, ПРОШЁЛ через неё и зашёл в нишу. Срабатывает один раз.
+        const DoorDef& ex = kDoors[DOOR_EXIT];
+        const float wallZ = ex.z - DOOR_WALL_Z_OFFSET;
+        if (p.pos.z < wallZ - EXIT_WALK_DEPTH && fabsf(p.pos.x - ex.cx) < EXIT_WALK_HALFWIDTH) { gTransitionSent = true; return true; }
     }
     return false;
 }

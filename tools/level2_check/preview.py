@@ -114,6 +114,7 @@ shots = {
  'w4_top.png': ((89.0, 1.6 + 2.88 - 1.2, 31.5), math.pi, 0.0, opened),
  'w5_lure_door.png': ((89.0, 1.6 + 2.88, 29.0), math.pi, 0.0, opened),
  'w6_exit_door.png': ((133.0, 1.6, 98.5), math.pi, 0.0, closed),
+ 'w9_exit_open.png': ((133.0, 1.6, 96.2), math.pi, 0.0, opened),
  'w7_storage.png': ((100.0, 1.6, 72.5), math.pi / 2 + 0.5, 0.0, closed),
  'w8_corridor.png': ((97.0, 1.6, 59.0), -math.pi / 2, 0.0, closed),
 }

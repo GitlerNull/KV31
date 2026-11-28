@@ -15,12 +15,17 @@
 #include "entities.h"
 #include "procgen.h"
 #include "level2.h"
+#include "menu_ui.h"
 
 Vector3 gOrg = {0, 0, 0};
 bool gRu = false;
 
 namespace {
 Font gFont;
+Font gTitleFont{};                  // крупный шрифт для названия игры (только латиница/цифры), см. LoadUiFont
+bool gTitleFontOwned = false;
+bool gWonLevel2 = false;           // Level 2 пройден (экран LEVEL COMPLETED); сбрасывается при выходе в меню/новой игре
+bool gQuit = false;                // кнопка EXIT в меню
 ProcAssets gA;
 Texture2D gPortrait{};
 Texture2D gWallCaption{};
@@ -28,7 +33,6 @@ Shader sh;
 int lView, lDir, lFlash, lFlick, lFogD, lFogC, lUnlit, lLampPos, lLampCol, lLampBox;
 char gMsg[256]; float gMsgT = 0;
 enum State { ST_MENU, ST_LEVEL_SELECT, ST_SETTINGS, ST_PLAY, ST_DEAD, ST_WON } state = ST_MENU;
-bool gWonLevel2 = false; // отдельный экран завершения технического комплекса
 struct GameSettings {
     int viewChunks = 2;                 // радиус в чанках: 1..3
     bool otherEntities = true;          // все сущности, кроме Физички
@@ -104,6 +108,13 @@ static bool LoadUiFont() {
     for (int i = 0x410; i <= 0x44F; i++) cps[c++] = i;
     cps[c++] = 0x401; cps[c++] = 0x451;
     gFont = LoadFontFromMemory(".ttf", d, n, 40, cps, c);
+    {   // крупный шрифт названия: только ASCII, 160 px - чёткие буквы без растягивания 40-пиксельного атласа
+        int tc[96], tn = 0;
+        for (int i = 32; i < 127; i++) tc[tn++] = i;
+        gTitleFont = LoadFontFromMemory(".ttf", d, n, 160, tc, tn);
+        gTitleFontOwned = gTitleFont.texture.id != 0;
+        if (gTitleFontOwned) SetTextureFilter(gTitleFont.texture, TEXTURE_FILTER_BILINEAR);
+    }
     if (raylibData) UnloadFileData(d); else free(d);
     if (gFont.texture.id == 0) return false;
     SetTextureFilter(gFont.texture, TEXTURE_FILTER_BILINEAR);
@@ -685,144 +696,6 @@ static void Overlay(int W, int H, float insane, float hurt) {
     if (hurt > 0) DrawRectangle(0, 0, W, H, Fade(RED, hurt * 0.35f));
 }
 
-static bool HitRect(Rectangle r, Vector2 p) {
-    return p.x >= r.x && p.x <= r.x + r.width && p.y >= r.y && p.y <= r.y + r.height;
-}
-
-static Rectangle CenterRect(int W, int H, float centerY, float widthFactor, float heightFactor) {
-    float w = fminf(W * widthFactor, 760.0f), h = fmaxf(46.0f, H * heightFactor);
-    return Rectangle{(W - w) * 0.5f, H * centerY - h * 0.5f, w, h};
-}
-
-static void DrawUiButton(Rectangle r, const char* label, float fs, bool accent = false) {
-    Color fill = accent ? Color{65, 82, 78, 246} : Color{18, 25, 27, 242};
-    Color edge = accent ? Color{185, 214, 194, 235} : Color{123, 145, 151, 205};
-    Rectangle shadow{r.x+3.0f,r.y+4.0f,r.width,r.height};
-    DrawRectangleRounded(shadow,0.14f,12,Fade(BLACK,0.68f));
-    DrawRectangleRounded(r,0.14f,12,fill);
-    DrawRectangleRoundedLinesEx(r,0.14f,12,2.0f,edge);
-    DrawLineEx(Vector2{r.x+10.0f,r.y+7.0f},Vector2{r.x+r.width-10.0f,r.y+7.0f},
-               1.0f,Fade(WHITE,accent?0.28f:0.12f));
-    DrawRectangleRounded(Rectangle{r.x+5.0f,r.y+8.0f,4.0f,r.height-16.0f},0.45f,5,
-                         accent?Color{190,214,178,235}:Color{95,145,155,210});
-    Txt(label,r.x+r.width*0.5f,r.y+(r.height-fs)*0.5f,fs,WHITE,1);
-}
-
-static Rectangle SliderTrack(int W, int H, float centerY) {
-    float w = fminf(W * 0.58f, 620.0f);
-    return Rectangle{(W - w) * 0.5f, H * centerY - 5.0f, w, 10.0f};
-}
-
-static float SliderFraction(Rectangle r, Vector2 p) {
-    return Clamp((p.x - r.x) / r.width, 0.0f, 1.0f);
-}
-
-static void DrawSlider(Rectangle r, float value, float fs, const char* label, const char* valueText) {
-    Txt(label, r.x, r.y - fs * 2.05f, fs, Fade(WHITE, 0.95f));
-    Txt(valueText, r.x + r.width, r.y - fs * 2.05f, fs, Color{255, 224, 140, 255}, 2);
-    DrawRectangleRounded(Rectangle{r.x, r.y, r.width, r.height}, 0.5f, 8, Fade(WHITE, 0.20f));
-    DrawRectangleRounded(Rectangle{r.x, r.y, r.width * Clamp(value, 0, 1), r.height}, 0.5f, 8, Color{198, 164, 83, 255});
-    float kx = r.x + r.width * Clamp(value, 0, 1);
-    DrawCircleV(Vector2{kx, r.y + r.height * 0.5f}, r.height * 1.35f, Color{255, 235, 180, 255});
-    DrawCircleLines((int)kx, (int)(r.y + r.height * 0.5f), r.height * 1.35f, WHITE);
-}
-
-static void DrawSettingsGear(float x, float y, float r) {
-    DrawCircleLines((int)x, (int)y, r * 0.58f, WHITE);
-    DrawCircleLines((int)x, (int)y, r * 0.22f, WHITE);
-    for (int i = 0; i < 8; ++i) {
-        float a = i * PI / 4.0f;
-        Vector2 p1{x + cosf(a) * r * 0.66f, y + sinf(a) * r * 0.66f};
-        Vector2 p2{x + cosf(a) * r, y + sinf(a) * r};
-        DrawLineEx(p1, p2, fmaxf(2.0f, r * 0.16f), WHITE);
-    }
-}
-
-static Rectangle MainLevelRect(int W, int H) {
-    const float w = fminf(W * 0.34f, 520.0f), h = fmaxf(54.0f, H * 0.13f);
-    return Rectangle{W * 0.57f, H * 0.43f, w, h};
-}
-static Rectangle MainSettingsRect(int W, int H) {
-    const float w = fminf(W * 0.34f, 520.0f), h = fmaxf(50.0f, H * 0.115f);
-    return Rectangle{W * 0.57f, H * 0.62f, w, h};
-}
-
-static void DrawMainMenu(int W, int H) {
-    const float fs = Clamp(H * 0.050f, 17.0f, 30.0f);
-    Rectangle panel{W * 0.055f, H * 0.105f, W * 0.89f, H * 0.79f};
-    DrawRectangleRounded(Rectangle{panel.x + 5, panel.y + 7, panel.width, panel.height}, 0.035f, 14, Fade(BLACK, 0.58f));
-    DrawRectangleRounded(panel, 0.035f, 14, Fade(Color{7, 12, 15, 255}, 0.91f));
-    DrawRectangleRoundedLinesEx(panel, 0.035f, 14, 2.0f, Fade(Color{154, 184, 190, 255}, 0.58f));
-
-    // Левая часть — фирменная заставка, правая — крупные сенсорные действия.
-    DrawRectangleRounded(Rectangle{W * 0.085f, H * 0.205f, 5.0f, H * 0.48f}, 0.4f, 6, Color{184, 198, 174, 235});
-    Txt("KV-31  /  FIELD ARCHIVE", W * 0.12f, H * 0.205f, fs * 0.58f, Fade(Color{153, 194, 204, 255}, 0.92f));
-    Txt(T("BACKROOMS", "ЗАКУЛИСЬЕ"), W * 0.12f, H * 0.34f, fs * 2.05f, Color{235, 224, 190, 255});
-    Txt(T("UNKNOWN TERRITORY", "НЕИЗВЕСТНАЯ ТЕРРИТОРИЯ"), W * 0.12f, H * 0.445f, fs * 0.72f, Fade(WHITE, 0.88f));
-    Txt(T("TWO SECTORS  /  ONE WAY OUT", "ДВА СЕКТОРА  /  ОДИН ВЫХОД"), W * 0.12f, H * 0.535f, fs * 0.56f, Fade(Color{180, 198, 190, 255}, 0.88f));
-    Txt(T("SIGNAL UNSTABLE", "СИГНАЛ НЕСТАБИЛЕН"), W * 0.12f, H * 0.72f, fs * 0.52f, Fade(Color{210, 112, 98, 255}, 0.90f));
-
-    Rectangle level = MainLevelRect(W, H), opts = MainSettingsRect(W, H);
-    DrawUiButton(level, T("BEGIN EXPLORATION", "НАЧАТЬ ИССЛЕДОВАНИЕ"), fs * 0.82f, true);
-    DrawUiButton(opts, T("SETTINGS", "НАСТРОЙКИ"), fs * 0.86f, false);
-    DrawSettingsGear(opts.x + opts.width * 0.18f, opts.y + opts.height * 0.5f, fs * 0.48f);
-    Txt("ANDROID  /  TOUCH INTERFACE", W * 0.5f, H * 0.84f, fs * 0.42f, Fade(WHITE, 0.42f), 1);
-}
-
-static Rectangle Level0Rect(int W, int H) { return CenterRect(W, H, 0.405f, 0.72f, 0.12f); }
-static Rectangle Level2Rect(int W, int H) { return CenterRect(W, H, 0.575f, 0.72f, 0.12f); }
-static Rectangle LevelBackRect(int W, int H) { return CenterRect(W, H, 0.79f, 0.48f, 0.10f); }
-
-static void DrawLevelSelect(int W, int H) {
-    float fs = Clamp(H * 0.047f, 16.0f, 27.0f);
-    Rectangle panel{W*0.12f,H*0.09f,W*0.76f,H*0.82f};
-    DrawRectangleRounded(panel,0.035f,12,Fade(Color{7,12,15,255},0.94f));
-    DrawRectangleRoundedLinesEx(panel,0.035f,12,2.0f,Fade(Color{177,194,195,255},0.68f));
-    Txt(T("SELECT LOCATION", "ВЫБОР ЛОКАЦИИ"), W * 0.5f, H * 0.16f, fs * 1.55f, Color{226,218,186,255}, 1);
-    Rectangle l0=Level0Rect(W,H), l2=Level2Rect(W,H), back=LevelBackRect(W,H);
-    DrawUiButton(l0,T("LEVEL 0  /  THE LOBBY","УРОВЕНЬ 0  /  ЛОББИ"),fs*0.92f,true);
-    Txt(T("ENDLESS OFFICE MAZE  -  INTRODUCTORY AREA","БЕСКОНЕЧНЫЙ ОФИСНЫЙ ЛАБИРИНТ  -  НАЧАЛЬНАЯ ЗОНА"),W*.5f,l0.y+l0.height+fs*.14f,fs*.49f,Fade(WHITE,.72f),1);
-    DrawUiButton(l2,T("LEVEL 2  /  TECHNICAL COMPLEX","УРОВЕНЬ 2  /  ТЕХНИЧЕСКИЙ КОМПЛЕКС"),fs*.86f,true);
-    Txt(T("SERVICE TUNNELS  -  POWER ROOMS  -  UNKNOWN SIGNAL","СЛУЖЕБНЫЕ ТОННЕЛИ  -  ЭЛЕКТРОЩИТОВЫЕ  -  НЕИЗВЕСТНЫЙ СИГНАЛ"),W*.5f,l2.y+l2.height+fs*.14f,fs*.49f,Fade(Color{150,205,230,255},.9f),1);
-    DrawUiButton(back,T("BACK TO MENU","В ГЛАВНОЕ МЕНЮ"),fs*.76f,false);
-}
-
-static Rectangle EntitiesToggleRect(int W, int H) {
-    return Rectangle{W * 0.19f, H * 0.43f, W * 0.62f, H * 0.105f};
-}
-
-static void DrawSettings(int W, int H) {
-    float fs = Clamp(H * 0.040f, 15.0f, 23.0f);
-    Rectangle panel{W * 0.08f, H * 0.045f, W * 0.84f, H * 0.91f};
-    DrawRectangleRounded(panel, 0.045f, 12, Fade(Color{9, 13, 13, 255}, 0.94f));
-    DrawRectangleRoundedLinesEx(panel, 0.035f, 12, 2.0f, Fade(Color{220, 198, 130, 255}, 0.72f));
-    Txt(T("SETTINGS", "НАСТРОЙКИ"), W * 0.5f, H * 0.085f, fs * 1.45f, Color{242, 218, 142, 255}, 1);
-
-    char value[48];
-    const char* chunkWord = settings.viewChunks == 1 ? "ЧАНК" : "ЧАНКА";
-    snprintf(value, sizeof value, "%d %s", settings.viewChunks, T("CHUNKS", chunkWord));
-    Rectangle view = SliderTrack(W, H, 0.285f);
-    DrawSlider(view, (settings.viewChunks - VIEW_CHUNKS_MIN) / (float)(VIEW_CHUNKS_MAX - VIEW_CHUNKS_MIN), fs * 0.78f,
-               T("RENDER DISTANCE", "ДАЛЬНОСТЬ ПРОРИСОВКИ"), value);
-
-    Rectangle toggle = EntitiesToggleRect(W, H);
-    DrawRectangleRounded(toggle, 0.15f, 10, Fade(settings.otherEntities ? Color{43, 75, 52, 255} : Color{79, 48, 43, 255}, 0.95f));
-    DrawRectangleRoundedLinesEx(toggle, 0.15f, 10, 2.0f, Fade(WHITE, 0.65f));
-    Txt(T("OTHER ENTITIES", "ОСТАЛЬНЫЕ СУЩНОСТИ"), toggle.x + toggle.width * 0.04f, toggle.y + toggle.height * 0.18f, fs * 0.78f, WHITE);
-    Txt(settings.otherEntities ? T("ON", "ВКЛЮЧЕНЫ") : T("OFF", "ОТКЛЮЧЕНЫ"), toggle.x + toggle.width * 0.96f, toggle.y + toggle.height * 0.18f, fs * 0.78f,
-        settings.otherEntities ? Color{175, 255, 180, 255} : Color{255, 180, 160, 255}, 2);
-    Txt(T("FIZICHKA ALWAYS REMAINS ACTIVE", "ФИЗИЧКА ВСЕГДА ОСТАЁТСЯ АКТИВНОЙ"), W * 0.5f, toggle.y + toggle.height * 0.62f, fs * 0.62f, Fade(WHITE, 0.78f), 1);
-
-    int percent = (int)lroundf(settings.sensitivity / 0.0035f * 100.0f);
-    snprintf(value, sizeof value, "%d%%", percent);
-    Rectangle sens = SliderTrack(W, H, 0.685f);
-    DrawSlider(sens, (settings.sensitivity - SENS_MIN) / (SENS_MAX - SENS_MIN), fs * 0.78f,
-               T("CAMERA SENSITIVITY", "ЧУВСТВИТЕЛЬНОСТЬ КАМЕРЫ"), value);
-
-    Rectangle back = CenterRect(W, H, 0.865f, 0.70f, 0.105f);
-    DrawUiButton(back, T("RETURN TO MAIN MENU", "ВЕРНУТЬСЯ В ГЛАВНОЕ МЕНЮ"), fs * 0.74f, true);
-}
-
 static void LoadSettings() {
     if (LoadSettingValue(0) != SETTINGS_MAGIC) return;
     settings.viewChunks = Clamp(LoadSettingValue(1), VIEW_CHUNKS_MIN, VIEW_CHUNKS_MAX);
@@ -862,6 +735,12 @@ static void NewLevel2(Player& pl) {
     Say(T("LEVEL 2. Keep to the lit service route.","УРОВЕНЬ 2. Держитесь освещённого служебного коридора."),5.0f);
 }
 
+// Возврат в меню: безопасная фоновая сцена Level 0 без ИИ (в меню сущности не обновляются и не рисуются), Level 2 выгружается.
+static void EnterMenu(Player& pl) {
+    NewGame(pl);
+    pl.pitch = 0.0f;
+}
+
 static const char* RADIO_EN[] = {
     "M.E.G. radio: Level 0. Find a floor hatch - our signal tracks it.",
     "M.E.G.: Hounds hear you run. Walk, and hold eye contact.",
@@ -879,6 +758,7 @@ static const char* RADIO_RU[] = {
 
 void GameRun() {
     gRu = LoadUiFont();
+    ui::Init(ui::Fonts{gRu ? gFont : GetFontDefault(), (gRu && gTitleFontOwned) ? gTitleFont : (gRu ? gFont : GetFontDefault()), gRu});
     LoadWallCaption();
     gA = ProcInit();
     Level2Load();
@@ -898,8 +778,9 @@ void GameRun() {
     LoadSettings();
     float time = 0, stateT = 0, radioT = 3, phantomT = 12, scanT = 0;
     int radioIdx = 0; bool hasExit = false; Vector2 exitPos = {0, 0}; const char* endMsg = "";
+    float menuYaw0 = pl.yaw, winTime = 0.0f;
 
-    while (!WindowShouldClose()) {
+    while (!WindowShouldClose() && !gQuit) {
         float dt = fminf(GetFrameTime(), 0.05f); time += dt;
         int W = GetScreenWidth(), H = GetScreenHeight();
         TouchState t = ReadTouch(W, H);
@@ -937,15 +818,12 @@ void GameRun() {
             pl.hurt = fmaxf(0, pl.hurt - dt * 1.5f);
 
             EntitiesUpdate(pl, dt, insane, settings.otherEntities);
-            if (Level2Update(pl, dt)) {
-                // Настоящая третья дверь завершает Level 2 и показывает отдельный экран победы.
-                // Ложная дверь на лестнице остаётся запертой с другой стороны без изменений.
-                Level2SetActive(false);
-                gWonLevel2 = true;
-                state = ST_WON;
-                stateT = 0.0f;
-                Haptic(350);
-                hasExit = false;
+            if (Level2Update(pl, dt) && !gWonLevel2) {
+                // Игрок открыл настоящий выход и прошёл через него: уровень завершён. Level2Update сообщает об этом ровно один раз;
+                // gWonLevel2 и смена состояния исключают повторную обработку. Игровая логика с этого кадра не выполняется.
+                gWonLevel2 = true; state = ST_WON; stateT = 0.0f; winTime = pl.lost;
+                pl.flash = false; hasExit = false; gMsgT = 0.0f; radioT = 100000.0f;
+                Haptic(250);
             }
             if (pl.sanity < 25 && !Level2IsActive()) {                  // фантомные звуки Level 0
                 phantomT -= dt;
@@ -972,45 +850,32 @@ void GameRun() {
                 endMsg = pl.sanity <= 0 ? T("YOU LOST YOUR MIND", "ВЫ ПОТЕРЯЛИ РАССУДОК") : T("YOU DIED", "ВЫ ПОГИБЛИ");
             }
         } else if (state == ST_MENU || state == ST_LEVEL_SELECT || state == ST_SETTINGS) {
-            pl.yaw += dt * 0.035f; // медленный фоновый поворот камеры в меню
-            if (state == ST_MENU && t.tapValid) {
-                Rectangle level = MainLevelRect(W, H);
-                Rectangle opts = MainSettingsRect(W, H);
-                if (HitRect(level, t.tapPos)) state = ST_LEVEL_SELECT;
-                else if (HitRect(opts, t.tapPos)) state = ST_SETTINGS;
-            } else if (state == ST_LEVEL_SELECT && t.tapValid) {
-                if (HitRect(Level0Rect(W,H), t.tapPos)) {
-                    NewGame(pl); radioT = 3; radioIdx = 0; state = ST_PLAY;
-                } else if (HitRect(Level2Rect(W,H), t.tapPos)) {
-                    NewLevel2(pl); radioT = 100000.0f; radioIdx = 0; state = ST_PLAY;
-                } else if (HitRect(LevelBackRect(W,H), t.tapPos)) state = ST_MENU;
-            } else if (state == ST_SETTINGS) {
-                Rectangle toggle = EntitiesToggleRect(W, H);
-                Rectangle back = CenterRect(W, H, 0.865f, 0.70f, 0.105f);
-                Rectangle view = SliderTrack(W, H, 0.285f);
-                Rectangle sens = SliderTrack(W, H, 0.685f);
-                if (t.tapValid && HitRect(toggle, t.tapPos)) {
-                    settings.otherEntities = !settings.otherEntities;
-                    settingsDirty = true;
-                } else if (t.tapValid && HitRect(back, t.tapPos)) {
-                    if (settingsDirty) SaveSettings();
-                    state = ST_MENU;
-                }
-                if (t.pointerDown) {
-                    Rectangle viewHit{view.x - 12, view.y - 28, view.width + 24, 66};
-                    Rectangle sensHit{sens.x - 12, sens.y - 28, sens.width + 24, 66};
-                    if (HitRect(viewHit, t.pointerPos)) {
-                        int v = VIEW_CHUNKS_MIN + (int)lroundf(SliderFraction(view, t.pointerPos) * (VIEW_CHUNKS_MAX - VIEW_CHUNKS_MIN));
-                        if (v != settings.viewChunks) { settings.viewChunks = v; settingsDirty = true; }
-                    } else if (HitRect(sensHit, t.pointerPos)) {
-                        float v = SENS_MIN + SliderFraction(sens, t.pointerPos) * (SENS_MAX - SENS_MIN);
-                        if (fabsf(v - settings.sensitivity) > 0.000015f) { settings.sensitivity = v; settingsDirty = true; }
-                    }
-                } else if (settingsDirty) SaveSettings();
+            // фон меню: медленное покачивание камеры (мир без ИИ); сам интерфейс - модуль menu_ui
+            pl.yaw = menuYaw0 + 0.30f * sinf(time * 0.07f);
+            pl.pitch = -0.01f + 0.012f * sinf(time * 0.11f);
+            const ui::Screen scr = state == ST_MENU ? ui::Screen::Menu : state == ST_LEVEL_SELECT ? ui::Screen::Levels : ui::Screen::Settings;
+            ui::Settings us{settings.viewChunks, settings.otherEntities, settings.sensitivity};
+            const ui::Result r = ui::Update(scr, ui::Frame{W, H, t.pointerDown, t.pointerPos, dt, time}, us, true);
+            if (r.settingsChanged) {
+                settings.viewChunks = (int)Clamp((float)us.viewChunks, (float)VIEW_CHUNKS_MIN, (float)VIEW_CHUNKS_MAX);
+                settings.otherEntities = us.otherEntities;
+                settings.sensitivity = Clamp(us.sensitivity, SENS_MIN, SENS_MAX);
+                settingsDirty = true;
+            }
+            if (r.settingsReleased && settingsDirty) SaveSettings();
+            switch (r.action) {
+                case ui::Action::NewGame:      NewGame(pl); radioT = 3; radioIdx = 0; state = ST_PLAY; break;
+                case ui::Action::OpenLevels:   state = ST_LEVEL_SELECT; break;
+                case ui::Action::OpenSettings: state = ST_SETTINGS; break;
+                case ui::Action::PlayLevel0:   NewGame(pl); radioT = 3; radioIdx = 0; state = ST_PLAY; break;
+                case ui::Action::PlayLevel2:   NewLevel2(pl); radioT = 100000.0f; radioIdx = 0; state = ST_PLAY; break;
+                case ui::Action::Back:         if (settingsDirty) SaveSettings(); state = ST_MENU; break;
+                case ui::Action::Exit:         if (settingsDirty) SaveSettings(); gQuit = true; break;
+                default: break;
             }
         } else {                                                            // DEAD / WON
             stateT += dt;
-            if (stateT > 0.65f && t.anyNew) { state = ST_MENU; gWonLevel2 = false; }
+            if (stateT > 1.5f && t.anyNew) { EnterMenu(pl); menuYaw0 = pl.yaw; state = ST_MENU; }
         }
 
         float lampVol = state == ST_PLAY ? 0.30f + 0.25f * insane : 0.25f;
@@ -1020,31 +885,22 @@ void GameRun() {
         ClearBackground(BLACK);
         RenderWorld(pl, time, insane, state == ST_PLAY, settings.otherEntities);
         Overlay(W, H, state == ST_PLAY ? insane : 0.0f, state == ST_PLAY ? pl.hurt : 0.0f);
-        float fs = H * 0.045f;
+        const ui::Frame uf{W, H, t.pointerDown, t.pointerPos, dt, time};
         if (state == ST_PLAY) DrawHud(pl, t, W, H, hasExit, exitPos);
         else if (state == ST_MENU || state == ST_LEVEL_SELECT || state == ST_SETTINGS) {
-            DrawRectangle(0, 0, W, H, Fade(BLACK, 0.72f));
-            if (state == ST_MENU) DrawMainMenu(W, H);
-            else if (state == ST_LEVEL_SELECT) DrawLevelSelect(W, H);
-            else DrawSettings(W, H);
+            const ui::Screen scr = state == ST_MENU ? ui::Screen::Menu : state == ST_LEVEL_SELECT ? ui::Screen::Levels : ui::Screen::Settings;
+            ui::DrawBackdrop(uf, gA.vignette);
+            ui::DrawScreen(scr, uf, ui::Settings{settings.viewChunks, settings.otherEntities, settings.sensitivity}, true);
+        } else if (gWonLevel2) {
+            char tbuf[48]; const int secs = (int)winTime;
+            snprintf(tbuf, sizeof tbuf, "%s  %02d:%02d", T("TIME", "ВРЕМЯ"), secs / 60, secs % 60);
+            ui::DrawEnd(ui::EndKind::Completed, T("LEVEL 2  /  TECHNICAL COMPLEX", "УРОВЕНЬ 2  /  ТЕХНИЧЕСКИЙ КОМПЛЕКС"), T("LEVEL COMPLETED", "УРОВЕНЬ ПРОЙДЕН"),
+                        T("The door closes behind you. Something is still listening.", "Дверь закрывается за спиной. Что-то всё ещё слушает."), tbuf, stateT, uf, gA.vignette);
+        } else if (state == ST_DEAD) {
+            ui::DrawEnd(ui::EndKind::Died, nullptr, endMsg, nullptr, nullptr, stateT, uf, gA.vignette);
         } else {
-            DrawRectangle(0, 0, W, H, Fade(BLACK, 0.78f));
-            if (state == ST_DEAD) {
-                Txt(endMsg, W / 2.0f, H * 0.38f, fs * 2.0f, Col(220, 40, 40, 1), 1);
-                if (stateT > 1.5f) Txt(T("Tap to return", "Коснитесь, чтобы вернуться"), W / 2.0f, H * 0.62f, fs, Fade(WHITE, 0.8f), 1);
-            } else if (gWonLevel2) {
-                Rectangle winPanel{W * 0.12f, H * 0.25f, W * 0.76f, H * 0.48f};
-                DrawRectangleRounded(winPanel, 0.035f, 12, Fade(Color{5, 13, 13, 255}, 0.88f));
-                DrawRectangleRoundedLinesEx(winPanel, 0.035f, 12, 2.0f, Fade(Color{133, 208, 167, 255}, 0.78f));
-                Txt(T("TECHNICAL COMPLEX", "ТЕХНИЧЕСКИЙ КОМПЛЕКС"), W / 2.0f, H * 0.34f, fs * 0.72f, Fade(Color{165, 205, 190, 255}, 0.9f), 1);
-                Txt(T("LEVEL COMPLETED", "УРОВЕНЬ ПРОЙДЕН"), W / 2.0f, H * 0.47f, fs * 1.75f, Color{135, 230, 165, 255}, 1);
-                Txt(T("YOU FOUND THE REAL EXIT", "ВЫ НАШЛИ НАСТОЯЩИЙ ВЫХОД"), W / 2.0f, H * 0.58f, fs * 0.72f, Fade(WHITE, 0.88f), 1);
-                if (stateT > 0.65f) Txt(T("TAP THE SCREEN TO RETURN TO THE MENU", "НАЖМИТЕ НА ЭКРАН, ЧТОБЫ ВЕРНУТЬСЯ В МЕНЮ"), W / 2.0f, H * 0.66f, fs * 0.56f, Fade(Color{215, 225, 215, 255}, 0.86f), 1);
-            } else {
-                Txt(T("YOU ESCAPED TO LEVEL 1", "ВЫ СБЕЖАЛИ НА УРОВЕНЬ 1"), W / 2.0f, H * 0.36f, fs * 2.0f, Col(120, 255, 160, 1), 1);
-                Txt(T("Habitable Zone - M.E.G. outpost ahead.", "Обитаемая зона - впереди аванпост M.E.G."), W / 2.0f, H * 0.52f, fs, Fade(WHITE, 0.85f), 1);
-                if (stateT > 1.5f) Txt(T("Tap to return", "Коснитесь, чтобы вернуться"), W / 2.0f, H * 0.66f, fs, Fade(WHITE, 0.8f), 1);
-            }
+            ui::DrawEnd(ui::EndKind::Escaped, nullptr, T("YOU ESCAPED TO LEVEL 1", "ВЫ СБЕЖАЛИ НА УРОВЕНЬ 1"),
+                        T("Habitable Zone - M.E.G. outpost ahead.", "Обитаемая зона - впереди аванпост M.E.G."), nullptr, stateT, uf, gA.vignette);
         }
         EndDrawing();
     }
@@ -1055,5 +911,5 @@ void GameRun() {
     UnloadShader(sh);
     ProcFree(gA);
     Level2Unload();
-    if (gRu) UnloadFont(gFont);
+    if (gRu) { UnloadFont(gFont); if (gTitleFontOwned) UnloadFont(gTitleFont); }
 }
